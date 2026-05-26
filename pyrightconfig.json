@@ -1,0 +1,8 @@
+{
+  "include": ["scripts", "tests"],
+  "extraPaths": ["."],
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "error",
+  "reportMissingParameterType": "none",
+  "reportUnknownParameterType": "none"
+}

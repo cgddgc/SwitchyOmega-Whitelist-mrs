@@ -1,0 +1,121 @@
+name: Update Mihomo MRS rulesets
+
+on:
+  push:
+    paths-ignore:
+      - "dist/**"
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-mihomo-mrs-rulesets
+  cancel-in-progress: false
+
+env:
+  MIHOMO_VERSION: v1.19.24
+  MIHOMO_ASSET: mihomo-linux-amd64-v1.19.24.gz
+  MIHOMO_SHA256: a1aca7b07037d06d0093320386c54d86e4ed9979394a20034f3e86013a7ae6e7
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Generate text rulesets
+        run: python scripts/convert_sorl.py --output-dir dist --fail-on-unsupported
+
+      - name: Download Mihomo
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${MIHOMO_ASSET}" -o mihomo.gz
+          echo "${MIHOMO_SHA256}  mihomo.gz" | sha256sum -c -
+          gunzip -c mihomo.gz > mihomo
+          chmod +x mihomo
+          ./mihomo -v
+
+      - name: Convert text rulesets to mrs
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./mihomo convert-ruleset domain text dist/sorl-white-domain.txt dist/sorl-white-domain.mrs
+          ./mihomo convert-ruleset ipcidr text dist/sorl-white-ip.txt dist/sorl-white-ip.mrs
+
+      - name: Validate generated artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist/sorl-white-domain.txt
+          test -s dist/sorl-white-ip.txt
+          test -s dist/sorl-white-domain.mrs
+          test -s dist/sorl-white-ip.mrs
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          summary = json.loads(Path("dist/summary.json").read_text(encoding="utf-8"))
+          assert summary["unsupported_count"] == 0, summary["unsupported"][:10]
+          assert summary["domain_count"] > 100000, summary["domain_count"]
+          assert summary["ip_count"] >= 1, summary["ip_count"]
+          assert Path("dist/sorl-white-domain.mrs").stat().st_size > 100000
+          assert Path("dist/sorl-white-ip.mrs").stat().st_size > 0
+          PY
+
+      - name: Upload generated artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: generated-rulesets
+          path: |
+            dist/sorl-white-domain.txt
+            dist/sorl-white-ip.txt
+            dist/sorl-white-domain.mrs
+            dist/sorl-white-ip.mrs
+            dist/summary.json
+          if-no-files-found: error
+
+  commit:
+    runs-on: ubuntu-latest
+    needs: generate
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+
+      - name: Download generated artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: generated-rulesets
+          path: dist
+
+      - name: Commit generated artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/sorl-white-domain.txt dist/sorl-white-ip.txt dist/sorl-white-domain.mrs dist/sorl-white-ip.mrs dist/summary.json
+          if git diff --cached --quiet; then
+            echo "No generated changes"
+          else
+            git commit -m "chore: update generated Mihomo rulesets"
+            git push
+          fi
